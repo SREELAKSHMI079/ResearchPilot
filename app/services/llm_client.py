@@ -1,10 +1,12 @@
 
 import os
 import time
+import json
 
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from groq import Groq
 
 from app.tools import TOOL_REGISTRY, get_tool_declarations
 
@@ -16,8 +18,192 @@ model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 if not api_key:
     raise ValueError("GEMINI_API_KEY is missing from .env")
 
-client = genai.Client(api_key=api_key)
+client = genai.Client(api_key=api_key,
+                       http_options=types.HttpOptions(timeout=30000,
+                    retry_options=types.HttpRetryOptions(
+            attempts=1)))
 
+groq_api_key = os.getenv("GROQ_API_KEY")
+groq_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+
+groq_client = Groq(api_key=groq_api_key) if groq_api_key else None
+
+def ask_groq(question: str, conversation_history: list) -> str:
+
+    if groq_client is None:
+        return "Gemini is unavailable and GROQ_API_KEY is missing."
+
+    print("\n[Fallback] Switching to Groq...")
+
+    system_prompt = """
+    You are ResearchPilot, an AI research assistant.
+
+    Research instructions:
+    1. Use web_search for questions requiring current or external information.
+    2. Base factual claims only on retrieved search results.
+    3. Cite ONLY URLs returned by web_search.
+    4. Never invent URLs or sources.
+    5. Distinguish established findings from predictions.
+    6. If reliable sources are insufficient, say so.
+    7. Include source titles and clickable Markdown links.
+    """
+
+    messages = [{"role": "system", "content": system_prompt}]
+
+    # Convert existing Gemini conversation history
+    for item in conversation_history:
+        role = getattr(item, "role", "user")
+        message_role = "assistant" if role == "model" else "user"
+
+        text_parts = []
+
+        for part in getattr(item, "parts", []) or []:
+            if getattr(part, "text", None):
+                text_parts.append(part.text)
+
+            function_call = getattr(part, "function_call", None)
+            if function_call:
+                text_parts.append(
+                    f"Previous tool call: {function_call.name}"
+                )
+
+            function_response = getattr(part, "function_response", None)
+            if function_response:
+                text_parts.append(
+                    f"Previous tool result: "
+                    f"{function_response.name}: "
+                    f"{function_response.response}"
+                )
+
+        if text_parts:
+            messages.append({
+                "role": message_role,
+                "content": "\n".join(text_parts)
+            })
+
+    messages.append({"role": "user", "content": question})
+
+    # Convert Google tool declarations to Groq/OpenAI format
+    groq_tools = []
+
+    for name, tool in TOOL_REGISTRY.items():
+        declaration = tool["declaration"]
+
+        schema = getattr(
+            declaration,
+            "parameters_json_schema",
+            None
+        )
+
+        if hasattr(schema, "model_dump"):
+            schema = schema.model_dump(exclude_none=True)
+
+        groq_tools.append({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": declaration.description or name,
+                "parameters": schema or {
+                    "type": "object",
+                    "properties": {}
+                }
+            }
+        })
+
+    max_tool_rounds = 5
+
+    for round_number in range(max_tool_rounds + 1):
+
+        try:
+            start = time.perf_counter()
+
+            response = groq_client.chat.completions.create(
+                model=groq_model,
+                messages=messages,
+                tools=groq_tools,
+                tool_choice="auto",
+                max_tokens=2048,
+                reasoning_effort="low",
+                reasoning_format="hidden"
+            )
+
+            print(
+                f"[Performance] Groq round "
+                f"{round_number + 1}: "
+                f"{time.perf_counter() - start:.2f}s"
+            )
+
+            assistant_message = response.choices[0].message
+            tool_calls = assistant_message.tool_calls or []
+
+            if not tool_calls:
+                final_answer = (
+                    assistant_message.content or "No response generated."
+                )
+
+                conversation_history.append(
+                    types.Content(
+                        role="user",
+                        parts=[types.Part.from_text(text=question)]
+                    )
+                )
+
+                conversation_history.append(
+                    types.Content(
+                        role="model",
+                        parts=[types.Part.from_text(text=final_answer)]
+                    )
+                )
+
+                print("[Fallback] Groq completed successfully.")
+                return final_answer
+
+            if round_number == max_tool_rounds:
+                return "Maximum tool execution limit reached."
+
+            assistant_payload = {
+                "role": "assistant",
+                "content": assistant_message.content or "",
+                "tool_calls": [
+                    call.model_dump(exclude_none=True)
+                    for call in tool_calls
+                ]
+            }
+
+            messages.append(assistant_payload)
+
+            for tool_call in tool_calls:
+
+                tool_name = tool_call.function.name
+                arguments = json.loads(
+                    tool_call.function.arguments or "{}"
+                )
+
+                print(f"[Groq] Requested tool: {tool_name}")
+
+                tool = TOOL_REGISTRY.get(tool_name)
+
+                try:
+                    if tool is None:
+                        raise ValueError(f"Unknown tool: {tool_name}")
+
+                    result = tool["function"](**arguments)
+                    tool_output = {"result": result}
+
+                except Exception as error:
+                    tool_output = {"error": str(error)}
+
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "content": json.dumps(tool_output, default=str)
+                })
+
+        except Exception as error:
+            print(f"[Groq] Fallback failed: {error}")
+            return "Both Gemini and Groq are currently unavailable."
+
+    return "Maximum tool execution limit reached."
 
 def ask_llm(question: str, conversation_history: list) -> str:
     start_time = time.time()
@@ -38,13 +224,15 @@ def ask_llm(question: str, conversation_history: list) -> str:
     }
 
     max_tool_rounds = 5
-    max_retries = 3
+    max_retries = 2
 
     for round_number in range(max_tool_rounds + 1):
 
         # Call Gemini with retry handling
         for attempt in range(max_retries):
             try:
+                request_start = time.perf_counter()
+                print(f"\n[Agent] Sending request to Gemini (round {round_number + 1})...")
                 response = client.models.generate_content(
                     model=model_name,
                     contents=contents,
@@ -53,8 +241,30 @@ def ask_llm(question: str, conversation_history: list) -> str:
                             types.Tool(
                                 function_declarations=get_tool_declarations()
                             )
-                        ]
+                        ],
+                        thinking_config=types.ThinkingConfig(
+                        thinking_level=types.ThinkingLevel.MINIMAL
+                        ),
+                        system_instruction="""Research instructions:
+                        1. Use web_search for questions requiring current or external information.
+                        2. Base factual claims only on retrieved search results.
+                        3. Cite ONLY URLs that appear exactly in the web_search tool results.
+                        4. Never invent, guess, reconstruct, or generate URLs.
+                        5. Never cite a company or research paper unless its actual URL
+                        was returned by the search tool.
+                        6. If a source is an opinion blog or secondary article,
+                        identify it as such. Do not present it as official research.
+                        7. Distinguish established findings from predictions and speculation.
+                        8. If reliable sources are insufficient, explicitly say so.
+                        9. Include source titles and clickable Markdown links.
+                        10. Do not claim that a source verifies something unless
+                            its retrieved content supports that claim."""
                     )
+                )
+                gemini_elapsed = time.perf_counter() - request_start
+                print(
+                    f"[Performance] Gemini round "
+                    f"{round_number + 1}: {gemini_elapsed:.2f}s"
                 )
                 break
 
@@ -65,8 +275,9 @@ def ask_llm(question: str, conversation_history: list) -> str:
                     time.sleep(2 ** attempt)
 
         else:
-            return "Unable to contact the AI service. Please try again."
-
+            print("[Agent] Gemini unavailable. Activating Groq fallback.")
+            return ask_groq(question, conversation_history)
+        print("[Agent] Gemini response received.")
         agent_state["agent_rounds"] += 1
 
         # Check whether Gemini wants to use tools
@@ -110,8 +321,10 @@ def ask_llm(question: str, conversation_history: list) -> str:
             try:
                 if tool is None:
                     raise ValueError(f"Unknown tool: {tool_name}")
-
+                print("[Agent] Executing tool:", tool_name)
                 result = tool["function"](**arguments)
+                print("[Agent] Tool execution completed.")
+
                 tool_output = {"result": result}
 
                 print(f"Tool result: {result}")

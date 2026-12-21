@@ -1,3 +1,6 @@
+from dotenv import load_dotenv
+load_dotenv()
+
 from app.services.embedding_service import generate_embeddings
 
 texts = [

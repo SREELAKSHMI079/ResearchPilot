@@ -13,4 +13,4 @@ class DocumentChunk(Base):
     content = Column(Text, nullable=False)
     source = Column(String(500), nullable=True)
     page_number = Column(Integer, nullable=True)
-    embedding = Column(Vector(384), nullable=False)
+    embedding = Column(Vector(768), nullable=False)

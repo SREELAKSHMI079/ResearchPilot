@@ -27,7 +27,10 @@ class VectorStore:
         if metadatas is not None and len(metadatas) != len(chunks):
             raise ValueError("Metadata count must match chunks.")
 
-        embeddings = generate_embeddings(chunks)
+        embeddings = generate_embeddings(
+    chunks,
+    task_type="RETRIEVAL_DOCUMENT"
+)
 
         if metadatas is None:
             metadatas = [{} for _ in chunks]
@@ -80,7 +83,10 @@ class VectorStore:
         if not 0 <= diversity <= 1:
             raise ValueError("Diversity must be between 0 and 1.")
 
-        query_embedding = generate_embeddings([query])[0]
+        query_embedding = generate_embeddings(
+    [query],
+    task_type="RETRIEVAL_QUERY"
+)[0]
 
         with SessionLocal() as db:
 

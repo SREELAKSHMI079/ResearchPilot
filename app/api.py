@@ -3,7 +3,9 @@ import os
 import uuid
 import tempfile
 from pathlib import Path
-
+from app.services.database import Base, engine
+from app.models.conversation import ResearchSession, ResearchMessage
+from app.models.document_chunk import DocumentChunk
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -23,7 +25,7 @@ app = FastAPI(
     description="Agentic AI Research Assistant API",
     version="1.0.0",
 )
-
+Base.metadata.create_all(bind=engine)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

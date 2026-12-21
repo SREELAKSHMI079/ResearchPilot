@@ -1,20 +1,18 @@
 
-import chromadb
 import numpy as np
 
+from sqlalchemy import select, delete
+from pgvector.sqlalchemy import Vector
+
+from app.services.database import SessionLocal
+from app.models.document_chunk import DocumentChunk
 from app.services.embedding_service import generate_embeddings
 
 
 class VectorStore:
 
     def __init__(self, collection_name="researchpilot_documents"):
-
-        self.client = chromadb.PersistentClient(path="./chroma_db")
-
-        self.collection = self.client.get_or_create_collection(
-            name=collection_name,
-            metadata={"hnsw:space": "cosine"}
-        )
+        pass
 
     def add_documents(
         self,
@@ -27,35 +25,40 @@ class VectorStore:
             raise ValueError("No chunks provided.")
 
         if metadatas is not None and len(metadatas) != len(chunks):
-            raise ValueError("Metadata count must match chunk count.")
+            raise ValueError("Metadata count must match chunks.")
 
         embeddings = generate_embeddings(chunks)
 
-        ids = [f"{document_id}_{i}" for i in range(len(chunks))]
-
         if metadatas is None:
-            metadatas = [
-                {"document_id": document_id, "chunk_index": i}
-                for i in range(len(chunks))
-            ]
-        else:
-            metadatas = [
-                {
-                    **metadata,
-                    "document_id": document_id,
-                    "chunk_index": i
-                }
-                for i, metadata in enumerate(metadatas)
-            ]
+            metadatas = [{} for _ in chunks]
 
-        self.collection.delete(where={"document_id": document_id})
+        with SessionLocal() as db:
 
-        self.collection.upsert(
-            ids=ids,
-            documents=chunks,
-            embeddings=embeddings,
-            metadatas=metadatas
-        )
+            db.execute(
+                delete(DocumentChunk).where(
+                    DocumentChunk.document_id == document_id
+                )
+            )
+
+            records = []
+
+            for i, (chunk, embedding, metadata) in enumerate(
+                zip(chunks, embeddings, metadatas)
+            ):
+
+                records.append(
+                    DocumentChunk(
+                        document_id=document_id,
+                        chunk_index=i,
+                        content=chunk,
+                        source=metadata.get("source"),
+                        page_number=metadata.get("page_number"),
+                        embedding=embedding
+                    )
+                )
+
+            db.add_all(records)
+            db.commit()
 
         return len(chunks)
 
@@ -71,27 +74,34 @@ class VectorStore:
         if not query or not query.strip():
             raise ValueError("Query cannot be empty.")
 
-        if top_k <= 0:
-            raise ValueError("top_k must be positive.")
-
-        if candidate_k <= 0:
-            raise ValueError("candidate_k must be positive.")
+        if top_k <= 0 or candidate_k <= 0:
+            raise ValueError("top_k and candidate_k must be positive.")
 
         if not 0 <= diversity <= 1:
             raise ValueError("Diversity must be between 0 and 1.")
 
-        where_filter = (
-            {"document_id": document_id}
-            if document_id else None
-        )
+        query_embedding = generate_embeddings([query])[0]
 
-        if where_filter:
-            total_documents = self.collection.get(
-            where=where_filter,
-            include=[]
-        )["ids"].__len__()
-        else:
-            total_documents = self.collection.count()
+        with SessionLocal() as db:
+
+            statement = select(DocumentChunk)
+
+            if document_id:
+                statement = statement.where(
+                    DocumentChunk.document_id == document_id
+                )
+
+            statement = (
+                statement
+                .order_by(
+                    DocumentChunk.embedding.cosine_distance(
+                        query_embedding
+                    )
+                )
+                .limit(candidate_k)
+            )
+
+            rows = db.execute(statement).scalars().all()
 
         empty_result = {
             "documents": [[]],
@@ -99,84 +109,70 @@ class VectorStore:
             "distances": [[]]
         }
 
-        if total_documents == 0:
+        if not rows:
             return empty_result
 
-        query_embedding = np.array(
-            generate_embeddings([query])[0]
-        )
+        documents = [row.content for row in rows]
 
-        candidate_count = min(candidate_k, total_documents)
-
-        results = self.collection.query(
-            query_embeddings=[query_embedding.tolist()],
-            n_results=candidate_count,
-            where=where_filter,
-            include=["documents", "metadatas", "embeddings", "distances"]
-        )
-
-        documents = results["documents"][0]
-        metadatas = results["metadatas"][0]
-        embeddings = np.array(results["embeddings"][0])
-
-        if not documents:
-            return empty_result
-
-        if len(documents) <= top_k:
-            return {
-                "documents": [documents],
-                "metadatas": [metadatas],
-                "distances": results["distances"]
+        metadatas = [
+            {
+                "document_id": row.document_id,
+                "chunk_index": row.chunk_index,
+                "source": row.source or "Unknown",
+                "page_number": row.page_number or "Unknown"
             }
+            for row in rows
+        ]
 
-        query_norm = np.linalg.norm(query_embedding)
-        candidate_norms = np.linalg.norm(embeddings, axis=1)
+        embeddings = np.array([row.embedding for row in rows])
+        query_vector = np.array(query_embedding)
 
-        query_similarities = (
-            embeddings @ query_embedding
-        ) / (candidate_norms * query_norm + 1e-10)
+        similarities = embeddings @ query_vector
 
-        selected_indices = []
-        remaining_indices = list(range(len(documents)))
+        if len(rows) <= top_k:
+            selected_indices = list(range(len(rows)))
 
-        while remaining_indices and len(selected_indices) < top_k:
+        else:
+            selected_indices = []
+            remaining_indices = list(range(len(rows)))
 
-            best_index = None
-            best_score = -float("inf")
+            while remaining_indices and len(selected_indices) < top_k:
 
-            for index in remaining_indices:
+                best_index = None
+                best_score = -float("inf")
 
-                relevance = query_similarities[index]
+                for index in remaining_indices:
 
-                if not selected_indices:
-                    redundancy = 0
-                else:
-                    selected_embeddings = embeddings[selected_indices]
+                    relevance = similarities[index]
 
-                    similarities = (
-                        embeddings[index] @ selected_embeddings.T
-                    ) / (
-                        np.linalg.norm(embeddings[index])
-                        * np.linalg.norm(selected_embeddings, axis=1)
-                        + 1e-10
+                    if not selected_indices:
+                        redundancy = 0
+                    else:
+                        selected_embeddings = embeddings[selected_indices]
+
+                        redundancy = np.max(
+                            embeddings[index] @ selected_embeddings.T
+                        )
+
+                    score = (
+                        (1 - diversity) * relevance
+                        - diversity * redundancy
                     )
 
-                    redundancy = np.max(similarities)
+                    if score > best_score:
+                        best_score = score
+                        best_index = index
 
-                score = (
-                    (1 - diversity) * relevance
-                    - diversity * redundancy
-                )
+                selected_indices.append(best_index)
+                remaining_indices.remove(best_index)
 
-                if score > best_score:
-                    best_score = score
-                    best_index = index
-
-            selected_indices.append(best_index)
-            remaining_indices.remove(best_index)
+        distances = [
+            1 - similarities[i]
+            for i in selected_indices
+        ]
 
         return {
             "documents": [[documents[i] for i in selected_indices]],
             "metadatas": [[metadatas[i] for i in selected_indices]],
-            "distances": [[results["distances"][0][i] for i in selected_indices]]
+            "distances": [distances]
         }

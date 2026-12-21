@@ -9,9 +9,7 @@ class VectorStore:
 
     def __init__(self, collection_name="researchpilot_documents"):
 
-        self.client = chromadb.PersistentClient(
-            path="./chroma_db"
-        )
+        self.client = chromadb.PersistentClient(path="./chroma_db")
 
         self.collection = self.client.get_or_create_collection(
             name=collection_name,
@@ -33,10 +31,7 @@ class VectorStore:
 
         embeddings = generate_embeddings(chunks)
 
-        ids = [
-            f"{document_id}_{i}"
-            for i in range(len(chunks))
-        ]
+        ids = [f"{document_id}_{i}" for i in range(len(chunks))]
 
         if metadatas is None:
             metadatas = [
@@ -53,9 +48,7 @@ class VectorStore:
                 for i, metadata in enumerate(metadatas)
             ]
 
-        self.collection.delete(
-            where={"document_id": document_id}
-        )
+        self.collection.delete(where={"document_id": document_id})
 
         self.collection.upsert(
             ids=ids,
@@ -71,7 +64,8 @@ class VectorStore:
         query: str,
         top_k: int = 3,
         candidate_k: int = 15,
-        diversity: float = 0.3
+        diversity: float = 0.3,
+        document_id: str | None = None
     ):
 
         if not query or not query.strip():
@@ -86,14 +80,27 @@ class VectorStore:
         if not 0 <= diversity <= 1:
             raise ValueError("Diversity must be between 0 and 1.")
 
-        total_documents = self.collection.count()
+        where_filter = (
+            {"document_id": document_id}
+            if document_id else None
+        )
+
+        if where_filter:
+            total_documents = self.collection.get(
+            where=where_filter,
+            include=[]
+        )["ids"].__len__()
+        else:
+            total_documents = self.collection.count()
+
+        empty_result = {
+            "documents": [[]],
+            "metadatas": [[]],
+            "distances": [[]]
+        }
 
         if total_documents == 0:
-            return {
-                "documents": [[]],
-                "metadatas": [[]],
-                "distances": [[]]
-            }
+            return empty_result
 
         query_embedding = np.array(
             generate_embeddings([query])[0]
@@ -104,12 +111,16 @@ class VectorStore:
         results = self.collection.query(
             query_embeddings=[query_embedding.tolist()],
             n_results=candidate_count,
+            where=where_filter,
             include=["documents", "metadatas", "embeddings", "distances"]
         )
 
         documents = results["documents"][0]
         metadatas = results["metadatas"][0]
         embeddings = np.array(results["embeddings"][0])
+
+        if not documents:
+            return empty_result
 
         if len(documents) <= top_k:
             return {
@@ -118,7 +129,6 @@ class VectorStore:
                 "distances": results["distances"]
             }
 
-        # Calculate cosine similarity between query and candidates
         query_norm = np.linalg.norm(query_embedding)
         candidate_norms = np.linalg.norm(embeddings, axis=1)
 
@@ -126,7 +136,6 @@ class VectorStore:
             embeddings @ query_embedding
         ) / (candidate_norms * query_norm + 1e-10)
 
-        # MMR selection
         selected_indices = []
         remaining_indices = list(range(len(documents)))
 
@@ -166,20 +175,8 @@ class VectorStore:
             selected_indices.append(best_index)
             remaining_indices.remove(best_index)
 
-        selected_documents = [
-            documents[i] for i in selected_indices
-        ]
-
-        selected_metadatas = [
-            metadatas[i] for i in selected_indices
-        ]
-
-        selected_distances = [
-            results["distances"][0][i] for i in selected_indices
-        ]
-
         return {
-            "documents": [selected_documents],
-            "metadatas": [selected_metadatas],
-            "distances": [selected_distances]
+            "documents": [[documents[i] for i in selected_indices]],
+            "metadatas": [[metadatas[i] for i in selected_indices]],
+            "distances": [[results["distances"][0][i] for i in selected_indices]]
         }

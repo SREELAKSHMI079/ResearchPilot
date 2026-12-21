@@ -110,7 +110,7 @@ def ask_groq(question: str, conversation_history: list) -> str:
             }
         })
 
-    max_tool_rounds = 5
+    max_tool_rounds = 3
 
     for round_number in range(max_tool_rounds + 1):
 
@@ -205,6 +205,7 @@ def ask_groq(question: str, conversation_history: list) -> str:
 
     return "Maximum tool execution limit reached."
 
+
 def ask_llm(question: str, conversation_history: list) -> str:
     start_time = time.time()
 
@@ -223,16 +224,21 @@ def ask_llm(question: str, conversation_history: list) -> str:
         "agent_rounds": 0
     }
 
-    max_tool_rounds = 5
+    max_tool_rounds = 3
     max_retries = 2
 
     for round_number in range(max_tool_rounds + 1):
 
-        # Call Gemini with retry handling
+        # Send request to Gemini with retry handling
         for attempt in range(max_retries):
             try:
                 request_start = time.perf_counter()
-                print(f"\n[Agent] Sending request to Gemini (round {round_number + 1})...")
+
+                print(
+                    f"\n[Agent] Sending request to Gemini "
+                    f"(round {round_number + 1})..."
+                )
+
                 response = client.models.generate_content(
                     model=model_name,
                     contents=contents,
@@ -243,29 +249,33 @@ def ask_llm(question: str, conversation_history: list) -> str:
                             )
                         ],
                         thinking_config=types.ThinkingConfig(
-                        thinking_level=types.ThinkingLevel.MINIMAL
+                            thinking_level=types.ThinkingLevel.MINIMAL
                         ),
-                        system_instruction="""Research instructions:
-                        1. Use web_search for questions requiring current or external information.
-                        2. Base factual claims only on retrieved search results.
-                        3. Cite ONLY URLs that appear exactly in the web_search tool results.
-                        4. Never invent, guess, reconstruct, or generate URLs.
-                        5. Never cite a company or research paper unless its actual URL
-                        was returned by the search tool.
-                        6. If a source is an opinion blog or secondary article,
-                        identify it as such. Do not present it as official research.
-                        7. Distinguish established findings from predictions and speculation.
-                        8. If reliable sources are insufficient, explicitly say so.
-                        9. Include source titles and clickable Markdown links.
-                        10. Do not claim that a source verifies something unless
-                            its retrieved content supports that claim."""
+                        system_instruction="""
+                        You are ResearchPilot, an AI research assistant.
+
+                        Research instructions:
+                        1. For questions about uploaded documents, use document_search.
+                        2. Combine related questions into one broad document_search query
+                           whenever possible.
+                        3. Avoid repeating searches that retrieve similar information.
+                        4. For current or external information, use web_search.
+                        5. Base factual claims only on retrieved evidence.
+                        6. Never invent facts, URLs, or citations.
+                        7. For document answers, cite exact filenames and page numbers.
+                        8. After retrieving sufficient evidence, stop searching
+                           and synthesize the final answer.
+                        """
+
                     )
                 )
-                gemini_elapsed = time.perf_counter() - request_start
+
                 print(
                     f"[Performance] Gemini round "
-                    f"{round_number + 1}: {gemini_elapsed:.2f}s"
+                    f"{round_number + 1}: "
+                    f"{time.perf_counter() - request_start:.2f}s"
                 )
+
                 break
 
             except Exception as error:
@@ -277,12 +287,14 @@ def ask_llm(question: str, conversation_history: list) -> str:
         else:
             print("[Agent] Gemini unavailable. Activating Groq fallback.")
             return ask_groq(question, conversation_history)
+
         print("[Agent] Gemini response received.")
         agent_state["agent_rounds"] += 1
 
-        # Check whether Gemini wants to use tools
+        # Check whether Gemini requested tools
         function_calls = response.function_calls or []
 
+        # If Gemini has finished, return its answer
         if not function_calls:
 
             final_answer = response.text or "No response generated."
@@ -301,10 +313,88 @@ def ask_llm(question: str, conversation_history: list) -> str:
 
             return final_answer
 
-        # Prevent unlimited tool execution
+        # If tool limit is reached, synthesize using retrieved evidence
         if round_number == max_tool_rounds:
-            return "Maximum tool execution limit reached."
-        contents.append(response.candidates[0].content)
+
+            print(
+                "[Agent] Tool limit reached. "
+                "Generating final research report..."
+            )
+
+            final_prompt = f"""
+            Original question:
+            {question}
+
+            Retrieved evidence:
+            {json.dumps(agent_state["tool_results"], ensure_ascii=False, default=str)}
+
+            Do not call any more tools.
+
+            Prepare a complete research report using the retrieved evidence.
+
+            Requirements:
+            1. Answer every part of the original question.
+            2. Use only information supported by retrieved passages.
+            3. Cite exact source filenames and page numbers.
+            4. Do not invent facts or citations.
+            5. Mention when information is insufficient.
+            6. Organize the answer with clear headings.
+            """
+
+            final_answer = None
+
+            # Retry Gemini final synthesis
+            for attempt in range(max_retries):
+                try:
+                    final_response = client.models.generate_content(
+                        model=model_name,
+                        contents=final_prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=(
+                                "You are ResearchPilot, an AI research assistant. "
+                                "Generate accurate, source-cited research reports. "
+                                "Do not use external tools."
+                            )
+                        )
+                    )
+
+                    final_answer = final_response.text
+
+                    if final_answer:
+                        break
+
+                except Exception as error:
+                    print(
+                        f"[Agent] Final synthesis attempt "
+                        f"{attempt + 1} failed: {error}"
+                    )
+
+                    if attempt < max_retries - 1:
+                        time.sleep(2 ** attempt)
+
+            # Groq fallback if Gemini remains unavailable
+            if not final_answer:
+                print("[Agent] Activating Groq for final synthesis.")
+                final_answer = ask_groq(final_prompt, [])
+
+            contents.append(
+                types.Content(
+                    role="model",
+                    parts=[types.Part.from_text(text=final_answer)]
+                )
+            )
+
+            conversation_history.clear()
+            conversation_history.extend(contents)
+
+            print("[Agent] Final research report generated.")
+
+            return final_answer
+
+        # Save Gemini's tool-call message
+        if response.candidates:
+            contents.append(response.candidates[0].content)
+
         tool_responses = []
 
         # Execute requested tools
@@ -321,8 +411,11 @@ def ask_llm(question: str, conversation_history: list) -> str:
             try:
                 if tool is None:
                     raise ValueError(f"Unknown tool: {tool_name}")
+
                 print("[Agent] Executing tool:", tool_name)
+
                 result = tool["function"](**arguments)
+
                 print("[Agent] Tool execution completed.")
 
                 tool_output = {"result": result}
@@ -344,7 +437,7 @@ def ask_llm(question: str, conversation_history: list) -> str:
                 )
             )
 
-        # Send all tool results back to Gemini
+        # Send tool results back to Gemini
         contents.append(
             types.Content(
                 role="user",

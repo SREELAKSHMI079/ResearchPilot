@@ -3,13 +3,40 @@ from app.services.database import Base, engine, SessionLocal
 from app.models.conversation import ResearchSession, ResearchMessage
 from app.models.document_chunk import DocumentChunk
 from app.services.vector_store import VectorStore
-from sqlalchemy import select, delete
+from sqlalchemy import delete
 
 
-def test_vector_store_insert_and_search():
+def test_vector_store_insert_and_search(monkeypatch):
 
-    # Ensure all database models are registered and tables exist
     Base.metadata.create_all(bind=engine)
+
+    # Mock Gemini embeddings for CI
+    def mock_embeddings(texts, task_type="RETRIEVAL_DOCUMENT"):
+        embeddings = []
+
+        for text in texts:
+            vector = [0.0] * 768
+            normalized_text = text.lower()
+
+            if task_type == "RETRIEVAL_QUERY":
+                index = 0 if any(
+                    word in normalized_text
+                    for word in ["ai", "medicine", "healthcare"]
+                ) else 10
+            elif "healthcare" in normalized_text:
+                index = 0
+            else:
+                index = 1 + sum(ord(c) for c in normalized_text) % 766
+
+            vector[index] = 1.0
+            embeddings.append(vector)
+
+        return embeddings
+
+    monkeypatch.setattr(
+        "app.services.vector_store.generate_embeddings",
+        mock_embeddings
+    )
 
     store = VectorStore()
     document_id = "test_document"

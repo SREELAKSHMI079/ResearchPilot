@@ -66,3 +66,6 @@ def get_all_sessions() -> list[dict]:
             }
             for session in sessions
         ]
+def session_exists(session_id: int) -> bool:
+    with SessionLocal() as db:
+        return db.get(ResearchSession, session_id) is not None

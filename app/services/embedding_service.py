@@ -1,5 +1,6 @@
 
 import os
+import time
 
 from google import genai
 from google.genai import types
@@ -26,6 +27,7 @@ def get_client():
 
 
 
+
 def generate_embeddings(
     texts: list[str],
     task_type: str = "RETRIEVAL_DOCUMENT"
@@ -43,10 +45,13 @@ def generate_embeddings(
     client = get_client()
     all_embeddings = []
 
-    # Gemini embedding API accepts at most 100 requests per batch.
-    batch_size = 100
+    batch_size = 50
 
     for start in range(0, len(texts), batch_size):
+        if start > 0:
+            print("Waiting 31 seconds to respect Gemini embedding quota...", flush=True)
+            time.sleep(31)
+
         batch = texts[start:start + batch_size]
 
         response = client.models.embed_content(
@@ -63,4 +68,5 @@ def generate_embeddings(
         )
 
     return all_embeddings
+
 

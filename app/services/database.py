@@ -38,3 +38,15 @@ def test_connection():
     with engine.connect() as connection:
         result = connection.execute(text("SELECT 1"))
         return result.scalar() == 1
+
+def check_pgvector():
+    with engine.connect() as connection:
+        result = connection.execute(text("""
+            SELECT
+                current_database(),
+                current_schema(),
+                current_user,
+                current_setting('search_path'),
+                to_regtype('vector')::text
+        """))
+        return result.fetchone()

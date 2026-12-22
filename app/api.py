@@ -9,6 +9,7 @@ from app.models.document_chunk import DocumentChunk
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from app.services.database import check_pgvector
 
 from app.services.research_service import run_research
 from app.services.conversation_service import (
@@ -25,6 +26,18 @@ app = FastAPI(
     description="Agentic AI Research Assistant API",
     version="1.0.0",
 )
+
+@app.get("/debug/database")
+def debug_database():
+    result = check_pgvector()
+
+    return {
+        "database": result[0],
+        "schema": result[1],
+        "user": result[2],
+        "search_path": result[3],
+        "vector_type": result[4]
+    }
 Base.metadata.create_all(bind=engine)
 app.add_middleware(
     CORSMiddleware,
@@ -256,3 +269,4 @@ def analyze_document(request: DocumentAnalysisRequest):
             status_code=500,
             detail="Document analysis failed."
         )
+

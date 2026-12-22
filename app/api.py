@@ -38,7 +38,7 @@ def debug_database():
         "search_path": result[3],
         "vector_type": result[4]
     }
-Base.metadata.create_all(bind=engine)
+#Base.metadata.create_all(bind=engine)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

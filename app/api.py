@@ -193,13 +193,13 @@ async def upload_document(file: UploadFile = File(...)):
             **result
         }
 
-    except HTTPException:
-        raise
-
-    except Exception:
+    except Exception as e:
+        import traceback
+        print("PDF PROCESSING ERROR:", str(e), flush=True)
+        traceback.print_exc()
         raise HTTPException(
             status_code=500,
-            detail="PDF processing failed. Please check the file and try again."
+            detail=f"PDF processing failed: {str(e)}"
         )
 
     finally:

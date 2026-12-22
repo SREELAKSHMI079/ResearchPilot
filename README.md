@@ -6,7 +6,7 @@ Built using **LangGraph, Gemini, RAG, PostgreSQL, pgvector, FastAPI, and React**
 
 ## 🌐 Live Application
 
-- **Frontend:** [ResearchPilot](https://YOUR-VERCEL-URL)
+- **Frontend:** [ResearchPilot](https://researchpilot-frontend-kw039jyzc-sreelakshmi079s-projects.vercel.app/)
 - **Backend API:** https://researchpilot-hfxn.onrender.com
 - **API Documentation:** https://researchpilot-hfxn.onrender.com/docs
 - **Backend Repository:** [ResearchPilot](https://github.com/SREELAKSHMI079/ResearchPilot)

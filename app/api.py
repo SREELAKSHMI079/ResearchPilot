@@ -9,7 +9,7 @@ from app.models.document_chunk import DocumentChunk
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from app.services.database import check_pgvector
+
 
 from app.services.research_service import run_research
 from app.services.conversation_service import (
@@ -27,17 +27,7 @@ app = FastAPI(
     version="1.0.0",
 )
 
-@app.get("/debug/database")
-def debug_database():
-    result = check_pgvector()
 
-    return {
-        "database": result[0],
-        "schema": result[1],
-        "user": result[2],
-        "search_path": result[3],
-        "vector_type": result[4]
-    }
 Base.metadata.create_all(bind=engine)
 app.add_middleware(
     CORSMiddleware,
@@ -57,9 +47,7 @@ class ResearchResponse(BaseModel):
     session_id: int
     answer: str
 
-class DocumentQuestionRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=10000)
-    top_k: int = Field(default=5, ge=1, le=10)
+
 
 @app.get("/")
 def root():
@@ -193,14 +181,16 @@ async def upload_document(file: UploadFile = File(...)):
             **result
         }
     except HTTPException:
-        raise
+            raise
+
     except Exception as e:
         import traceback
         print("PDF PROCESSING ERROR:", str(e), flush=True)
         traceback.print_exc()
+
         raise HTTPException(
             status_code=500,
-            detail=f"PDF processing failed: {str(e)}"
+            detail="PDF processing failed. Please try again later."
         )
 
     finally:
@@ -239,11 +229,12 @@ def ask_document(request: DocumentQuestionRequest):
 
     except Exception as e:
         import traceback
+        print("DOCUMENT QUESTION ERROR:", str(e), flush=True)
         traceback.print_exc()
 
         raise HTTPException(
             status_code=500,
-            detail=str(e)
+            detail="Unable to answer the document question. Please try again."
         )
 
 
@@ -264,10 +255,11 @@ def analyze_document(request: DocumentAnalysisRequest):
 
     except Exception as e:
         import traceback
+        print("DOCUMENT ANALYSIS ERROR:", str(e), flush=True)
         traceback.print_exc()
 
         raise HTTPException(
             status_code=500,
-            detail="Document analysis failed."
+            detail="Document analysis failed. Please try again later."
         )
 

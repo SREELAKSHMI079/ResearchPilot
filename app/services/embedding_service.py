@@ -25,6 +25,7 @@ def get_client():
     return _client
 
 
+
 def generate_embeddings(
     texts: list[str],
     task_type: str = "RETRIEVAL_DOCUMENT"
@@ -42,9 +43,11 @@ def generate_embeddings(
     client = get_client()
     all_embeddings = []
 
-    # Gemini supports up to 250 input texts per request.
-    for start in range(0, len(texts), 250):
-        batch = texts[start:start + 250]
+    # Gemini embedding API accepts at most 100 requests per batch.
+    batch_size = 100
+
+    for start in range(0, len(texts), batch_size):
+        batch = texts[start:start + batch_size]
 
         response = client.models.embed_content(
             model=MODEL_NAME,
@@ -60,3 +63,4 @@ def generate_embeddings(
         )
 
     return all_embeddings
+

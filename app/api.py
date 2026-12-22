@@ -192,7 +192,8 @@ async def upload_document(file: UploadFile = File(...)):
             "message": "PDF uploaded and processed successfully.",
             **result
         }
-
+    except HTTPException:
+        raise
     except Exception as e:
         import traceback
         print("PDF PROCESSING ERROR:", str(e), flush=True)
